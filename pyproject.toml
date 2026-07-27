@@ -26,9 +26,9 @@ serverapp = "pytorchexample.server_app:app"
 clientapp = "pytorchexample.client_app:app"
 
 [tool.flwr.app.config]
-num-server-rounds = 3
-fraction-evaluate = 0
+num-server-rounds = 20
+fraction-evaluate = 0.0
 local-epochs = 2
-learning-rate = 0.01
+learning-rate = 0.005
 batch-size = 32
-save-model = false
+save-model = true

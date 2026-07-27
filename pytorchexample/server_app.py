@@ -21,7 +21,7 @@ def main(grid: Grid, context: Context) -> None:
     lr: float = context.run_config["learning-rate"]
 
     # Load global model
-    global_model = Net()
+    global_model = Net(pretrained=True)
     arrays = ArrayRecord(global_model.state_dict())
 
     # Initialize FedAvg strategy

@@ -7,7 +7,7 @@ import torch
 import torch.nn as nn
 import torch.nn.functional as F
 from torch.utils.data import DataLoader, Dataset
-
+from torchvision.models import squeezenet1_1
 
 # On-dilimlenmis .npz dosyalarinin bulundugu klasor.
 # Laptopta (ServerApp) calistirmadan once:  set SHARD_DIR=...\fishlens_shards
@@ -17,33 +17,19 @@ NUM_CLASSES = 11
 IMG_SIZE = 128
 
 
-class Net(nn.Module):
-    """64x64 veya 128x128 girdi icin kucuk CNN (11 sinif), BatchNorm'lu."""
+NUM_CLASSES = 11
 
-    def __init__(self, num_classes: int = NUM_CLASSES):
-        super().__init__()
-        self.conv1 = nn.Conv2d(3, 16, 3, padding=1)
-        self.bn1 = nn.BatchNorm2d(16)
-        self.conv2 = nn.Conv2d(16, 32, 3, padding=1)
-        self.bn2 = nn.BatchNorm2d(32)
-        self.conv3 = nn.Conv2d(32, 64, 3, padding=1)
-        self.bn3 = nn.BatchNorm2d(64)
-        self.conv4 = nn.Conv2d(64, 64, 3, padding=1)
-        self.bn4 = nn.BatchNorm2d(64)
-        self.pool = nn.MaxPool2d(2, 2)
-        self.gap = nn.AdaptiveAvgPool2d((4, 4))
-        self.fc1 = nn.Linear(64 * 4 * 4, 128)
-        self.fc2 = nn.Linear(128, num_classes)
 
-    def forward(self, x):
-        x = self.pool(F.relu(self.bn1(self.conv1(x))))
-        x = self.pool(F.relu(self.bn2(self.conv2(x))))
-        x = self.pool(F.relu(self.bn3(self.conv3(x))))
-        x = self.pool(F.relu(self.bn4(self.conv4(x))))
-        x = self.gap(x)
-        x = torch.flatten(x, 1)
-        x = F.relu(self.fc1(x))
-        return self.fc2(x)
+def Net(pretrained: bool = False):
+    """SqueezeNet 1.1, 11 sinifa uyarlanmis.
+    pretrained=True sadece sunucuda (laptop) kullanilir; Pi'ler weights=None
+    ile mimariyi kurup FL protokoluyle gelen agirliklari yukler."""
+    from torchvision.models import SqueezeNet1_1_Weights
+    weights = SqueezeNet1_1_Weights.IMAGENET1K_V1 if pretrained else None
+    model = squeezenet1_1(weights=weights)
+    model.classifier[1] = nn.Conv2d(512, NUM_CLASSES, kernel_size=1)
+    model.num_classes = NUM_CLASSES
+    return model
 
 
 
@@ -61,7 +47,10 @@ class ShardDataset(Dataset):
 
     def __getitem__(self, idx):
         img = torch.from_numpy(self.images[idx]).permute(2, 0, 1).contiguous().float()
-        img = img.div_(255.0).sub_(0.5).div_(0.5)
+        img = img.div_(255.0)
+        mean = torch.tensor([0.485, 0.456, 0.406]).view(3, 1, 1)
+        std = torch.tensor([0.229, 0.224, 0.225]).view(3, 1, 1)
+        img = (img - mean) / std
         return {"img": img, "label": int(self.labels[idx])}
 
 
@@ -100,7 +89,7 @@ def train(net, trainloader, epochs, lr, device):
     """Train the model on the training set."""
     net.to(device)
     criterion = torch.nn.CrossEntropyLoss().to(device)
-    optimizer = torch.optim.SGD(net.parameters(), lr=lr, momentum=0.9)
+    optimizer = torch.optim.SGD(net.parameters(), lr=lr, momentum=0.9, weight_decay=1e-4)
     net.train()
     running_loss = 0.0
     for _ in range(epochs):
