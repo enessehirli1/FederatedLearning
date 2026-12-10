@@ -1,75 +1,55 @@
+# Federated Learning on a Heterogeneous Raspberry Pi Cluster
+
+Training an image classifier **across five real Raspberry Pi devices** with [Flower](https://flower.ai) and PyTorch, where no device ever shares its raw data. The task is **fish disease classification** (11 classes, including healthy fish), and the cluster deliberately mixes strong and very weak hardware:
+
+| Node | Hardware | Relative compute weight |
+|---|---|---|
+| `pi5-head`, `pi5-worker1`, `pi5-worker2` | Raspberry Pi 5 (4× Cortex-A76 @ 2.4 GHz) | 1.00 |
+| `pi3-worker1` | Raspberry Pi 3 (4× Cortex-A53 @ 1.2 GHz, 1 GB) | 0.40 |
+| `pizero-worker1` | Raspberry Pi Zero 2 W (4× Cortex-A53 @ 1.0 GHz, **512 MB**) | 0.20 |
+
+A laptop runs the Flower **ServerApp** (FedAvg + central evaluation on a held-out test set); each Pi runs a **ClientApp** that trains locally on its own shard and sends back only model weights.
+
 ---
-tags: [quickstart, vision, fds]
-dataset: [CIFAR-10]
-framework: [torch, torchvision]
+
+## 🔍 What makes it interesting
+
+**1. Capacity-weighted data sharding.** Shards are sized in proportion to each device's compute weight, so the Pi Zero gets ~5× less data than a Pi 5. This balances round time across devices and prevents the Pi Zero from swap-thrashing. FedAvg already weights updates by `num-examples`, so unequal shards stay mathematically correct.
+
+**2. Leakage-free splits.** The source dataset (Roboflow export) contains several augmented copies of each original image. Splitting by **source image** instead of by file keeps all variants of an image in the same split, so validation and test accuracy aren't inflated.
+
+**3. Model choice driven by on-device profiling.** `profile_models.py` and `profile_pizero.py` run *on the Pi Zero* and measure import time, peak RSS and per-batch latency stage by stage. Based on this, the model is **SqueezeNet 1.1** (ImageNet-pretrained weights are loaded on the server only and reach the Pis through the FL protocol, so the devices never need internet access).
+
+**4. Fast iteration with a local FedAvg simulator.** Real runs on the cluster take ~38 minutes, so `fedavg_sim*.py` reproduces FedAvg with 5 virtual clients on a laptop to tune learning rate, pretraining, weight decay and augmentation before deploying. Findings: lr = 0.005 works far better than 0.01 for SqueezeNet, and 6 rounds are not enough to reach the plateau.
+
+<!-- TODO: results (accuracy per round, best accuracy, round time per device) -->
+
 ---
 
-# Federated Learning with PyTorch and Flower (Quickstart Example)
+## 🗂️ Repository
 
-This introductory example to Flower uses PyTorch, but deep knowledge of PyTorch is not necessarily required to run the example. However, it will help you understand how to adapt Flower to your use case. Running this example in itself is quite easy. This example uses [Flower Datasets](https://flower.ai/docs/datasets/) to download, partition and preprocess the CIFAR-10 dataset.
+| File | Runs on | Purpose |
+|---|---|---|
+| `pytorchexample/server_app.py` | Laptop | Flower ServerApp: FedAvg, central evaluation, saves final model |
+| `pytorchexample/client_app.py` | Each Pi | Flower ClientApp: local training / evaluation on the device's shard |
+| `pytorchexample/task.py` | Both | SqueezeNet 1.1 model, shard dataset, train / test loops |
+| `pytorchexample/make_fishlens_shards.py` | Laptop | Converts the detection dataset to classification and builds weighted `.npz` shards |
+| `fedavg_sim.py`, `fedavg_sim_squeeze*.py` | Laptop | Local FedAvg simulation and hyperparameter experiments |
+| `profile_models.py`, `profile_pizero.py` | Pi Zero | Memory and latency profiling |
+| `sanity.py` | Laptop | Centralized sanity check (does the model learn at all?) |
+| `pytorchexample/check_source_overlap.py` | Laptop | Verifies that train / valid / test share no source images |
+| `pytorchexample/task_cifar.py`, `make_shards.py` | Both | Earlier CIFAR-10 baseline used to validate the pipeline |
 
-## Set up the project
-
-### Fetch the app
-
-Install Flower:
-
-```shell
-pip install flwr
-```
-
-Fetch the app:
-
-```shell
-flwr new @flwrlabs/quickstart-pytorch
-```
-
-This will create a new directory called `quickstart-pytorch` with the following structure:
-
-```shell
-quickstart-pytorch
-├── pytorchexample
-│   ├── __init__.py
-│   ├── client_app.py   # Defines your ClientApp
-│   ├── server_app.py   # Defines your ServerApp
-│   └── task.py         # Defines your model, training and data loading
-├── pyproject.toml      # Project metadata like dependencies and configs
-└── README.md
-```
-
-### Install dependencies and project
-
-Install the dependencies defined in `pyproject.toml` as well as the `pytorchexample` package.
+## ⚙️ Running
 
 ```bash
-pip install -e .
+pip install -e .                                   # flwr, torch, torchvision
+python pytorchexample/make_fishlens_shards.py      # build shards, copy shard_<id>.npz to each Pi
+flwr run . <federation>                            # start the run from the laptop
 ```
 
-## Run the project
+Run configuration (`pyproject.toml`): 20 rounds, 2 local epochs, lr 0.005, batch size 32.
 
-You can run your Flower project in both _simulation_ and _deployment_ mode without making changes to the code. If you are starting with Flower, we recommend you using the _simulation_ mode as it requires fewer components to be launched manually. By default, `flwr run` will make use of the Simulation Engine.
+---
 
-### Run with the Simulation Engine
-
-> [!TIP]
-> This example runs faster when the `ClientApp`s have access to a GPU. Check the [Simulation Engine documentation](https://flower.ai/docs/framework/how-to-run-simulations.html) to learn more about Flower simulations and how to optimize them.
-
-```bash
-# Run with the default federation (CPU only)
-flwr run .  --stream
-```
-
-You can also override some of the settings for your `ClientApp` and `ServerApp` defined in `pyproject.toml`. For example:
-
-```bash
-flwr run . --run-config "num-server-rounds=5 learning-rate=0.05"  --stream
-```
-
-> [!TIP]
-> For a more detailed walk-through check our [quickstart PyTorch tutorial](https://flower.ai/docs/framework/tutorial-quickstart-pytorch.html)
-
-### Run with the Deployment Engine
-
-Follow this [how-to guide](https://flower.ai/docs/framework/how-to-run-flower-with-deployment-engine.html) to run the same app in this example but with Flower's Deployment Engine. After that, you might be intersted in setting up [secure TLS-enabled communications](https://flower.ai/docs/framework/how-to-enable-tls-connections.html) and [SuperNode authentication](https://flower.ai/docs/framework/how-to-authenticate-supernodes.html) in your federation.
-
-If you are already familiar with how the Deployment Engine works, you may want to learn how to run it using Docker. Check out the [Flower with Docker](https://flower.ai/docs/framework/docker/index.html) documentation.
+Built on top of Flower's [PyTorch quickstart](https://github.com/adap/flower/tree/main/examples/quickstart-pytorch) (Apache-2.0).
